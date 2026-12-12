@@ -1,0 +1,141 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'lifeline.py'
+
+
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR', '.'))
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.journal = self.root / 'events.jsonl'
+        self.cmd = [sys.executable, str(SCRIPT), self.journal.name]
+
+    def fixture(self, body):
+        source = 'import unittest\nclass Case(unittest.TestCase):\n'
+        source += textwrap.indent(textwrap.dedent(body), '    ')
+        (self.root / 'test_example.py').write_text(source, encoding='utf-8')
+
+    def events(self):
+        return [json.loads(line) for line in self.journal.read_text().splitlines()]
+
+    def invoke(self, status, *args):
+        proc = subprocess.run(self.cmd + list(args), cwd=self.root, timeout=10,
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        return proc.stderr
+
+    def test_killed_before_summary(self):
+        self.fixture('''
+            def test_a(self):
+                self.fail('earlier failure')
+            def test_b(self):
+                import pathlib, time
+                pathlib.Path('ready').touch()
+                time.sleep(60)
+        ''')
+        with subprocess.Popen(self.cmd, cwd=self.root, stderr=subprocess.PIPE) as p:
+            try:
+                deadline = time.monotonic() + 10
+                while not (self.root / 'ready').exists():
+                    if p.poll() is not None or time.monotonic() > deadline:
+                        self.fail('second test did not start')
+                    time.sleep(.01)
+                live = self.events()
+            finally:
+                p.kill()
+                _, stderr = p.communicate(timeout=5)
+        self.assertNotIn(b'earlier failure', stderr)
+        self.assertEqual(live, self.events())
+        self.assertEqual([r['event'] for r in live],
+                         ['run', 'start', 'failure', 'stop', 'start'])
+        self.assertIn('AssertionError: earlier failure', live[2]['traceback'])
+        self.assertIn('test_example.py', live[2]['traceback'])
+        self.assertEqual(live[-1]['test'], 'test_example.Case.test_b')
+
+    def test_subtests(self):
+        self.fixture('''
+            def test_loop(self):
+                for i in range(3):
+                    with self.subTest(i=i):
+                        if i == 1:
+                            self.fail('one')
+                        if i == 2:
+                            raise ValueError('two')
+        ''')
+        self.assertIn('FAILED', self.invoke(1, 'discover', '-v'))
+        _, start, fail, error, stop, end = self.events()
+        self.assertEqual(fail['event'], 'failure')
+        self.assertIn('i=1', fail['test'])
+        self.assertEqual(error['event'], 'error')
+        self.assertIn('ValueError: two', error['traceback'])
+        self.assertEqual(error['parent'], start['test'])
+        self.assertEqual(stop['event'], 'stop')
+        self.assertFalse(end['successful'])
+
+    def test_fixture_error_without_test_start(self):
+        self.fixture('''
+            @classmethod
+            def setUpClass(cls):
+                raise RuntimeError('fixture broke')
+            def test_unused(self): pass
+        ''')
+        # The standard CLI can return a distinct status when zero tests run.
+        baseline = subprocess.run([sys.executable, '-m', 'unittest'], cwd=self.root,
+                                  capture_output=True, timeout=10)
+        self.assertNotEqual(baseline.returncode, 0)
+        self.assertIn(b'fixture broke', baseline.stderr)
+        self.invoke(baseline.returncode)
+        _, error, end = self.events()
+        self.assertIn('setUpClass', error['test'])
+        self.assertIn('RuntimeError: fixture broke', error['traceback'])
+        self.assertEqual(end['tests'], 0)
+        self.assertFalse(end['successful'])
+
+    def test_failfast(self):
+        self.fixture('''
+            def test_a(self): self.fail('stop here')
+            def test_b(self): pass
+        ''')
+        self.invoke(1, '-f')
+        end = self.events()[-1]
+        self.assertTrue(end['stopped'])
+        self.assertEqual(end['tests'], 1)
+
+    def test_named_tests(self):
+        self.fixture('''
+            def test_a(self): self.fail('not selected')
+            @unittest.skip('later')
+            def test_b(self): pass
+            @unittest.expectedFailure
+            def test_c(self): self.fail('known')
+            def test_d(self): pass
+        ''')
+        self.invoke(0, *['test_example.Case.test_' + c for c in 'bcd'])
+        self.assertEqual(self.events()[-1], dict(event='end', tests=3,
+                         successful=True, stopped=False, skipped=1, expected_failures=1))
+        if os.name == 'posix':
+            self.assertEqual(self.journal.stat().st_mode & 0o077, 0)
+
+    def test_unexpected_success(self):
+        self.fixture('''
+            @unittest.expectedFailure
+            def test_a(self): pass
+        ''')
+        self.invoke(1)
+        self.assertEqual(self.events()[2]['event'], 'unexpected_success')
+        self.assertFalse(self.events()[-1]['successful'])
+
+    def test_preserves_existing_journal(self):
+        self.journal.write_bytes(b'prior run')
+        self.assertIn('Cannot create journal', self.invoke(2))
+        self.assertEqual(self.journal.read_bytes(), b'prior run')
