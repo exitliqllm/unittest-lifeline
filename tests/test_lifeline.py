@@ -139,3 +139,29 @@ class JournalTests(unittest.TestCase):
         self.journal.write_bytes(b'prior run')
         self.assertIn('Cannot create journal', self.invoke(2))
         self.assertEqual(self.journal.read_bytes(), b'prior run')
+
+    def test_nonpassing_outcomes_survive_abrupt_exit(self):
+        self.fixture('''
+            @unittest.skip('not available')
+            def test_a(self): pass
+            @unittest.expectedFailure
+            def test_b(self): self.fail('known regression')
+            def test_c(self):
+                with self.subTest(i=1):
+                    self.skipTest('missing input')
+            def test_d(self):
+                import os
+                os._exit(17)
+        ''')
+        self.invoke(17, '-b')
+        rows = self.events()
+        self.assertEqual(rows[-1], dict(event='start', test='test_example.Case.test_d'))
+        self.assertNotIn('end', [r['event'] for r in rows])
+        outcomes = [r for r in rows if r['event'] in ('skip', 'expected_failure')]
+        self.assertEqual([r['event'] for r in outcomes], ['skip', 'expected_failure', 'skip'])
+        self.assertEqual(outcomes[0]['test'], 'test_example.Case.test_a')
+        self.assertEqual(outcomes[0]['reason'], 'not available')
+        self.assertEqual(outcomes[1]['test'], 'test_example.Case.test_b')
+        self.assertIn('AssertionError: known regression', outcomes[1]['traceback'])
+        self.assertIn('i=1', outcomes[2]['test'])
+        self.assertEqual(outcomes[2]['reason'], 'missing input')

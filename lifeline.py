@@ -36,6 +36,14 @@ def journal_runner(stream):
                 emit('failure' if failure else 'error', test=subtest.id(),
                      parent=test.id(), traceback=records[-1][1])
 
+        def addSkip(self, test, reason):
+            super().addSkip(test, reason)
+            emit('skip', test=test.id(), reason=str(reason))
+
+        def addExpectedFailure(self, test, err):
+            super().addExpectedFailure(test, err)
+            emit('expected_failure', test=test.id(), traceback=self.expectedFailures[-1][1])
+
         def addUnexpectedSuccess(self, test):
             super().addUnexpectedSuccess(test)
             emit('unexpected_success', test=test.id())

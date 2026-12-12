@@ -14,7 +14,7 @@ python3 /path/to/lifeline.py run.jsonl discover -s tests -v
 No dependencies. The standard text runner still prints its report and
 unittest sets the exit status. Existing files are never overwritten. For CI,
 choose a path you can collect even on timeout. Keep it private: tracebacks,
-test names, subtest parameters and buffered output may contain secrets.
+skip reasons, test names, subtest parameters and buffered output may contain secrets.
 
 Read the journal while tests are running or after a kill:
 
@@ -26,7 +26,7 @@ with open(sys.argv[1], 'rb') as f:
         if not line.endswith(b'\n'):
             break  # interrupted write
         row = json.loads(line)
-        if 'traceback' in row:
+        if row['event'] in ('failure', 'error'):
             print(row['test'], row['traceback'], sep='\n')
 PY
 ```
@@ -36,7 +36,10 @@ discovery**. `start` and `stop` bracket individual test cases; an unmatched
 start is a lead, not proof of what hung. `failure` and `error` include the
 formatted traceback and test ID. Failed subtests include `parent`; a fixture
 error can occur outside any case. `unexpected_success` has no traceback.
-Skips and expected failures are counted in `end`, not individually logged.
+A `skip` records the test or subtest ID and `reason`; `expected_failure`
+records the test ID and `traceback`. Both events are flushed as they occur
+and counted in `end`. Neither counts as a run failure. A missing event in
+an interrupted journal does not prove that a test passed.
 
 No `end` means no final result. An `end` means the runner returned, not that
 all tests ran: check `stopped` (e.g. failfast), `tests` and `successful`.
