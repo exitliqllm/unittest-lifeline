@@ -34,6 +34,12 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(proc.returncode, status, proc.stderr)
         return proc.stderr
 
+    def read(self, status):
+        proc = subprocess.run([sys.executable, str(SCRIPT), '--read', self.journal.name],
+                              cwd=self.root, timeout=10, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, status, (proc.stdout, proc.stderr))
+        return proc.stdout + proc.stderr
+
     def test_killed_before_summary(self):
         self.fixture('''
             def test_a(self):
@@ -61,6 +67,11 @@ class JournalTests(unittest.TestCase):
         self.assertIn('AssertionError: earlier failure', live[2]['traceback'])
         self.assertIn('test_example.py', live[2]['traceback'])
         self.assertEqual(live[-1]['test'], 'test_example.Case.test_b')
+        output = self.read(2)
+        self.assertIn('AssertionError: earlier failure', output)
+        self.assertIn('INCOMPLETE', output)
+        self.assertIn('Start without stop: test_example.Case.test_b', output)
+        self.assertEqual(live, self.events())
 
     def test_subtests(self):
         self.fixture('''
@@ -80,6 +91,10 @@ class JournalTests(unittest.TestCase):
         self.assertIn('ValueError: two', error['traceback'])
         self.assertEqual(error['parent'], start['test'])
         self.assertEqual(stop['event'], 'stop')
+        output = self.read(1)
+        self.assertIn('failure: ' + fail['test'], output)
+        self.assertIn('error: ' + error['test'], output)
+        self.assertIn('ValueError: two', output)
         self.assertFalse(end['successful'])
 
     def test_fixture_error_without_test_start(self):
@@ -99,6 +114,7 @@ class JournalTests(unittest.TestCase):
         self.assertIn('setUpClass', error['test'])
         self.assertIn('RuntimeError: fixture broke', error['traceback'])
         self.assertEqual(end['tests'], 0)
+        self.assertIn('RuntimeError: fixture broke', self.read(1))
         self.assertFalse(end['successful'])
 
     def test_failfast(self):
@@ -109,6 +125,7 @@ class JournalTests(unittest.TestCase):
         self.invoke(1, '-f')
         end = self.events()[-1]
         self.assertTrue(end['stopped'])
+        self.assertIn('stopped=True successful=False', self.read(1))
         self.assertEqual(end['tests'], 1)
 
     def test_named_tests(self):
@@ -123,6 +140,8 @@ class JournalTests(unittest.TestCase):
         self.invoke(0, *['test_example.Case.test_' + c for c in 'bcd'])
         self.assertEqual(self.events()[-1], dict(event='end', tests=3,
                          successful=True, stopped=False, skipped=1, expected_failures=1))
+        self.assertIn('tests=3 skipped=1 expected_failures=1 stopped=False successful=True',
+                      self.read(0))
         if os.name == 'posix':
             self.assertEqual(self.journal.stat().st_mode & 0o077, 0)
 
@@ -133,6 +152,7 @@ class JournalTests(unittest.TestCase):
         ''')
         self.invoke(1)
         self.assertEqual(self.events()[2]['event'], 'unexpected_success')
+        self.assertIn('unexpected_success: test_example.Case.test_a', self.read(1))
         self.assertFalse(self.events()[-1]['successful'])
 
     def test_preserves_existing_journal(self):
@@ -165,3 +185,54 @@ class JournalTests(unittest.TestCase):
         self.assertIn('AssertionError: known regression', outcomes[1]['traceback'])
         self.assertIn('i=1', outcomes[2]['test'])
         self.assertEqual(outcomes[2]['reason'], 'missing input')
+        self.assertIn('Start without stop: test_example.Case.test_d', self.read(2))
+
+    def test_empty_discovery(self):
+        baseline = subprocess.run([sys.executable, '-m', 'unittest'], cwd=self.root,
+                                  capture_output=True, timeout=10)
+        self.invoke(baseline.returncode)
+        self.assertIn('tests=0', self.read(2))
+
+    def test_stopped_success(self):
+        self.fixture("""
+            def run(self, result):
+                super().run(result)
+                result.stop()
+            def test_a(self): pass
+            def test_b(self): pass
+        """)
+        self.invoke(0)
+        self.assertIn('stopped=True successful=True', self.read(2))
+
+    def test_torn_and_invalid_tail_keep_prior_failure(self):
+        self.fixture("def test_a(self): self.fail('keep me')")
+        self.invoke(1)
+        data = self.journal.read_bytes()
+        self.journal.write_bytes(data[:-1])  # even valid JSON needs its terminating newline
+        output = self.read(2)
+        self.assertIn('AssertionError: keep me', output)
+        self.assertIn('Ignoring unfinished line', output)
+        self.assertIn('INCOMPLETE', output)
+        self.journal.write_bytes(data[:data.rindex(b'{')] + b'bad json\n')
+        output = self.read(2)
+        self.assertIn('AssertionError: keep me', output)
+        self.assertIn('invalid JSON on line 5', output)
+
+    def test_missing_and_empty_journal(self):
+        self.assertIn('Cannot read journal', self.read(2))
+        self.assertFalse(self.journal.exists())
+        self.journal.touch()
+        self.assertIn('INCOMPLETE', self.read(2))
+
+    def test_inconsistent_success(self):
+        self.fixture('def test_a(self): pass')
+        self.invoke(0)
+        run, start, stop, end = self.events()
+        for rows in ([run, start, end], [run, start, stop, end, run],
+                     [run, start, stop, dict(end, tests=2)],
+                     [run, start, stop, dict(end, skipped=1)],
+                     [run, start, stop, dict(end, successful=1)],
+                     [run, start, dict(start, event='unexpected_success'), stop, end]):
+            with self.subTest(rows=rows):
+                self.journal.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+                self.assertIn('Cannot read journal', self.read(2))

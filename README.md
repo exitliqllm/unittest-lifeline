@@ -19,17 +19,31 @@ skip reasons, test names, subtest parameters and buffered output may contain sec
 Read the journal while tests are running or after a kill:
 
 ```sh
-python3 - run.jsonl <<'PY'
-import json, sys
-with open(sys.argv[1], 'rb') as f:
-    for line in f:
-        if not line.endswith(b'\n'):
-            break  # interrupted write
-        row = json.loads(line)
-        if row['event'] in ('failure', 'error'):
-            print(row['test'], row['traceback'], sep='\n')
-PY
+python3 /path/to/lifeline.py --read run.jsonl
 ```
+
+This reads a snapshot without importing your tests. It prints failures and
+errors with tracebacks, plus any unexpected successes. If the second test
+was killed after the first failed, look below the traceback for:
+
+```text
+INCOMPLETE: no end record
+Start without stop: test_example.Case.test_b
+```
+
+Reader exit codes (separate from the `unittest` process status):
+
+- `0`: successful, not stopped, at least one test started. Skips and expected
+  failures count toward the summary, so this can include an all-skipped suite.
+- `1`: the runner returned a failing result, including failfast, unexpected
+  success or a fixture error before any test started.
+- `2`: incomplete or unreadable journal, inconsistent summary, or a successful
+  result with zero tests or an early stop. An incomplete run takes precedence
+  even when a failure was already recorded.
+
+The reader ignores an unterminated final line. It stops at malformed JSON
+without discarding earlier diagnostics. Only read trusted journals: test
+output goes straight to your terminal. This is not a full schema validator.
 
 Each event is a flushed JSON line. `run` marks the start of execution **after
 discovery**. `start` and `stop` bracket individual test cases; an unmatched
