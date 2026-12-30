@@ -41,6 +41,9 @@ Reader exit codes (separate from the `unittest` process status):
   result with zero tests or an early stop. An incomplete run takes precedence
   even when a failure was already recorded.
 
+If your log encoding cannot display a character, `--read` escapes it (e.g.
+`€` becomes `\u20ac` on ASCII output). The journal itself is unchanged.
+
 The reader ignores an unterminated final line. It stops at malformed JSON
 without discarding earlier diagnostics. Only read trusted journals: test
 output goes straight to your terminal. This is not a full schema validator.

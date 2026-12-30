@@ -73,6 +73,37 @@ class JournalTests(unittest.TestCase):
         self.assertIn('Start without stop: test_example.Case.test_b', output)
         self.assertEqual(live, self.events())
 
+    def test_reader_output_encoding(self):
+        self.fixture("""
+            def test_amount(self): self.fail('expected €42')
+            def test_café(self):
+                import os
+                os._exit(17)
+        """)
+        for status, args in [(1, ['test_example.Case.test_amount']), (17, [])]:
+            run = subprocess.run(self.cmd + args, cwd=self.root, timeout=10,
+                                 capture_output=True)
+            self.assertEqual(run.returncode, status, run.stderr)
+            original = self.journal.read_bytes()
+            for encoding in ('ascii', 'utf-8'):
+                with self.subTest(status=status, encoding=encoding):
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPT), '--read', self.journal.name],
+                        cwd=self.root, timeout=10, capture_output=True, encoding=encoding,
+                        env=dict(os.environ, PYTHONIOENCODING=encoding + ':strict'))
+                    self.assertEqual(proc.returncode, 1 if status == 1 else 2, proc.stderr)
+                    self.assertEqual(proc.stderr, '')
+                    amount, name = (r'\u20ac42', r'caf\xe9') if encoding == 'ascii' else ('€42', 'café')
+                    self.assertIn('AssertionError: expected ' + amount, proc.stdout)
+                    if status == 1:
+                        self.assertIn('successful=False', proc.stdout)
+                    else:
+                        self.assertIn('INCOMPLETE', proc.stdout)
+                        self.assertIn('Start without stop: test_example.Case.test_' + name,
+                                      proc.stdout)
+                    self.assertEqual(self.journal.read_bytes(), original)
+            self.journal.unlink()
+
     def test_subtests(self):
         self.fixture('''
             def test_loop(self):

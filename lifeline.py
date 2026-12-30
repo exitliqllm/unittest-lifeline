@@ -128,6 +128,8 @@ def report(stream):
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == '--read':
+        # Match stderr: a narrow log encoding must not hide later diagnostics.
+        sys.stdout.reconfigure(errors='backslashreplace')
         try:
             with open(sys.argv[2], 'rb') as stream:
                 return report(stream)
