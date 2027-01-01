@@ -21,7 +21,11 @@ def journal_runner(stream):
 
         def stopTest(self, test):
             super().stopTest(test)
-            emit('stop', test=test.id())
+            # TestCase calls stopTest in finally, even on Ctrl+C.
+            if isinstance(sys.exc_info()[1], KeyboardInterrupt):
+                emit('stop', test=test.id(), interrupted=True)
+            else:
+                emit('stop', test=test.id())
 
         def addFailure(self, test, err):
             super().addFailure(test, err)
@@ -95,6 +99,8 @@ def report(stream):
             active = name
             counts['tests'] += 1
         elif event == 'stop' and active == name:
+            if row.get('interrupted') is True:
+                print('KeyboardInterrupt during test:', name)
             active = None
         elif event in ('failure', 'error', 'unexpected_success'):
             failed = True

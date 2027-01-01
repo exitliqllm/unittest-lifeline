@@ -31,6 +31,13 @@ INCOMPLETE: no end record
 Start without stop: test_example.Case.test_b
 ```
 
+Ctrl+C can still produce a `stop` as unittest unwinds. When `stopTest`
+runs with a pending `KeyboardInterrupt`, the stop record includes
+`interrupted: true` and the reader prints `KeyboardInterrupt during test:`
+with the test ID. An interrupt between cases (e.g. in `tearDownClass`)
+doesn't implicate the last test. This doesn't install a signal handler or
+change `unittest --catch` behaviour.
+
 Reader exit codes (separate from the `unittest` process status):
 
 - `0`: successful, not stopped, at least one test started. Skips and expected

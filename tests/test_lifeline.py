@@ -73,6 +73,34 @@ class JournalTests(unittest.TestCase):
         self.assertIn('Start without stop: test_example.Case.test_b', output)
         self.assertEqual(live, self.events())
 
+    def test_keyboard_interrupt_during_case(self):
+        self.fixture("""
+            def test_a(self): self.fail('earlier failure')
+            def test_b(self): raise KeyboardInterrupt
+        """)
+        proc = subprocess.run(self.cmd, cwd=self.root, timeout=10, capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b'KeyboardInterrupt', proc.stderr)
+        self.assertEqual(self.events()[-1], {'event': 'stop', 'interrupted': True,
+                                             'test': 'test_example.Case.test_b'})
+        output = self.read(2)
+        self.assertIn('AssertionError: earlier failure', output)
+        self.assertIn('KeyboardInterrupt during test: test_example.Case.test_b', output)
+        self.assertIn('INCOMPLETE', output)
+        self.assertNotIn('Start without stop', output)
+
+    def test_interrupt_between_cases_does_not_blame_last_test(self):
+        self.fixture("""
+            def test_a(self): pass
+            @classmethod
+            def tearDownClass(cls): raise KeyboardInterrupt
+        """)
+        proc = subprocess.run(self.cmd, cwd=self.root, timeout=10, capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b'KeyboardInterrupt', proc.stderr)
+        self.assertEqual(self.events()[-1], {'event': 'stop', 'test': 'test_example.Case.test_a'})
+        self.assertEqual(self.read(2).strip(), 'INCOMPLETE: no end record')
+
     def test_reader_output_encoding(self):
         self.fixture("""
             def test_amount(self): self.fail('expected €42')
